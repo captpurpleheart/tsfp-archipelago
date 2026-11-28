@@ -108,9 +108,14 @@ class TsfpContext(CommonContext):
         self.starting_armour = game_state.StartingArmour()
         self.mission_failure = game_state.MissionFailure()
         self.streamer_mode: bool = False                    # from slot_data
+        self.full_reserve_ammo: bool = False                # from slot_data
+        self.reserve_ammo = game_state.FullReserveAmmo()
         self.streamer_logged: str = ""
         self.easier_trophies: dict[str, bool] = {}          # from slot_data
         self.easier_logged: dict[str, str] = {}
+        self.bag_carrier_can_shoot: bool = False            # from slot_data
+        self.preferences: Optional[dict[str, int]] = None   # the Preferences options (slot data)
+        self.preferences_done: Optional[bool] = None         # set before for this slot (server), None until known
         self.armour_logged: int = 0                         # starting armour level last written to the log
         self.arcade_deaths = game_state.ArcadeDeaths()
         self.death_link_amnesty: int = 0                    # 0 = Arcade League deaths don't count
@@ -118,6 +123,8 @@ class TsfpContext(CommonContext):
         self.death_hook_logged: str = ""
         self.objective_tracker = game_state.ObjectiveTracker()
         self.objectives_found: set[int] = set()
+        self.kill_tracker = game_state.KillTracker()
+        self.kills_found: set[int] = set()                  # Charactersanity locations found (kept until sent)
         self.objectives_seed: Optional[str] = None
         # Archipelago Shop (slot data, and the server's data storage for kills and points spent)
         self.shop_size: int = 0
@@ -223,7 +230,13 @@ class TsfpContext(CommonContext):
             self.final_level_logged = None
             self.buffs_shown = None
             self.streamer_mode = bool(slot_data.get("streamer_mode", 0))
+            self.full_reserve_ammo = bool(slot_data.get("full_reserve_ammo", 0))   # 0: older seeds
             self.easier_trophies = {option: bool(slot_data.get(option, 0)) for option in game_data.EASIER_TROPHIES}
+            self.bag_carrier_can_shoot = bool(slot_data.get("bag_carrier_can_shoot", 0))   # 0: older seeds
+            self.preferences = slot_data.get("preferences")       # None: seeds before 1.6.0
+            self.preferences_done = None
+            if self.preferences:
+                Utils.async_start(self.send_msgs([{"cmd": "Get", "keys": [self.preferences_key]}]))
             Utils.async_start(self.update_death_link(bool(slot_data.get("death_link", 0))))
             self.death_link_amnesty = int(slot_data.get("death_link_amnesty", 0))   # 0: seeds before 1.3.0
             self.resistances = bool(slot_data.get("include_damage_resistances", 0))  # 0: seeds before 1.4.0
@@ -256,6 +269,7 @@ class TsfpContext(CommonContext):
             seed = f"{self.seed_name}/{self.slot}"
             if self.objectives_seed not in (None, seed):   # a different game: forget the old one's objectives
                 self.objectives_found = set()
+                self.kills_found = set()
             self.objectives_seed = seed
         elif cmd == "ReceivedItems":
             self.items_synced = True
@@ -267,6 +281,8 @@ class TsfpContext(CommonContext):
                 self.shop_kills = int(keys[self.shop_kills_key] or 0)
             if self.shop_spent_key in keys:
                 self.shop_spent = int(keys[self.shop_spent_key] or 0)
+            if self.preferences_key in keys:
+                self.preferences_done = bool(keys[self.preferences_key])
         super().on_package(cmd, args)      # Universal Tracker listens to the same messages
 
     @property
@@ -277,10 +293,28 @@ class TsfpContext(CommonContext):
     def shop_spent_key(self) -> str:
         return f"tsfp_shop_spent_{self.team}_{self.slot}"
 
+    @property
+    def preferences_key(self) -> str:
+        return f"tsfp_preferences_set_{self.team}_{self.slot}"
+
+
+async def apply_preferences(ctx: TsfpContext) -> None:
+    """The Preferences options, written into the loaded profile once for this slot. The server
+    remembers that it was done, so changes made in the game afterwards are left alone."""
+    if not ctx.preferences or ctx.preferences_done is not False or ctx.server is None:
+        return
+    prefs = dict(game_data.PREFERENCE_DEFAULTS)
+    prefs.update({key: int(value) for key, value in ctx.preferences.items() if key in prefs})
+    if not game_state.apply_preferences(dolphin, prefs):
+        return                                     # no profile loaded yet
+    ctx.preferences_done = True
+    await ctx.send_msgs([{"cmd": "Set", "key": ctx.preferences_key, "default": 0, "want_reply": False,
+                          "operations": [{"operation": "replace", "value": 1}]}])
+
 
 async def check_locations(ctx: TsfpContext, levels: dict[str, int], story: set[int]) -> None:
     found = (game_state.earned_location_ids(levels) | game_state.milestone_location_ids(levels)
-             | story | ctx.objectives_found)
+             | story | ctx.objectives_found | ctx.kills_found)
     found &= set(ctx.server_locations)       # only locations that exist in this seed
     new = found - set(ctx.checked_locations) - ctx.reported_locations
     if new:
@@ -490,6 +524,7 @@ def award_hook(ctx: TsfpContext) -> bool:
 
 _SHOP_RESTOCK_ID = game_data.ITEM_NAME_TO_ID[game_data.SHOP_RESTOCK_ITEM_NAME]
 SHOP_NOTICE_SECONDS = 1.5
+SHOP_NOTICE_COLOUR = 0x7D4039                       # "Not Enough Points!" in place of the points
 _TROPHY_FILLER_POINTS = {game_data.ITEM_NAME_TO_ID[name]: points
                          for name, points in game_data.TROPHY_FILLER_POINTS.items()}
 
@@ -527,16 +562,17 @@ def display_item_name(ctx: TsfpContext, item_id: int, player: int) -> str:
     return game_data.short_item_name(game, name)
 
 
-def _shop_item_text(ctx: TsfpContext, location: int, price: int) -> Optional[str]:
+def _shop_item_name(ctx: TsfpContext, location: int) -> Optional[tuple[str, str]]:
+    """("<item> (<owner or You>)", kind) for a shop location, or None until it has been scouted."""
     info = ctx.locations_info.get(location)
     if info is None:
         return None
     name = display_item_name(ctx, info.item, info.player)
     owner = "You" if info.player == ctx.slot else ctx.player_names.get(info.player, "Someone")
-    return f"{name} ({owner}) - {price} Points"
+    return f"{name} ({owner})", game_data.shop_kind(info.flags)
 
 
-def shop_rows(ctx: TsfpContext) -> tuple[list[str], list[Optional[int]]]:
+def shop_rows(ctx: TsfpContext) -> tuple[list[game_state.ShopRow], list[Optional[int]]]:
     """What each row shows, and the location each row is selling (None when it shows "Purchased")."""
     size = ctx.shop_size
     total = size // game_data.SHOP_ROWS
@@ -549,15 +585,25 @@ def shop_rows(ctx: TsfpContext) -> tuple[list[str], list[Optional[int]]]:
         while c < total and game_data.shop_location_id(c * game_data.SHOP_ROWS + k) in done:
             c += 1
         if c >= batches:
-            rows.append("Purchased")
+            rows.append(game_state.ShopRow("Purchased", game_data.SHOP_PURCHASED_COLOUR, "-",
+                                           game_data.SHOP_PURCHASED_COLOUR))
             selling.append(None)
             continue
         index = c * game_data.SHOP_ROWS + k
         price = ctx.shop_prices[index] if index < len(ctx.shop_prices) else 0
         location = game_data.shop_location_id(index)
-        rows.append(_shop_item_text(ctx, location, price) or "Loading...")
+        item = _shop_item_name(ctx, location)
+        if item is None:
+            rows.append(game_state.ShopRow("Loading...", game_data.SHOP_PRICE_COLOUR, "", game_data.SHOP_PRICE_COLOUR))
+        else:
+            rows.append(game_state.ShopRow(item[0], game_data.SHOP_KIND_COLOURS[item[1]], f"{price} Points",
+                                           game_data.SHOP_PRICE_COLOUR))
         selling.append(location)
     return rows, selling
+
+
+def shop_restocks(ctx: TsfpContext) -> int:
+    return sum(1 for item in ctx.items_received if item.item == _SHOP_RESTOCK_ID)
 
 
 async def run_shop(ctx: TsfpContext, levels: dict[str, int]) -> None:
@@ -593,10 +639,12 @@ async def run_shop(ctx: TsfpContext, levels: dict[str, int]) -> None:
         return
     points = shop_points(ctx)
     rows, selling = shop_rows(ctx)
-    ctx.shop_list = (points, rows)
-    title = "Archipelago Shop\n" + ("Connecting..." if points is None else f"{points} Points")
+    ctx.shop_list = (points, [row.name if not row.price or row.price == "-" else f"{row.name} - {row.price}"
+                              for row in rows])
+    header = f"Items     ( Restock Items: {shop_restocks(ctx)} )"
+    points_text, points_colour = ("..." if points is None else f"{points} Points"), game_data.SHOP_POINTS_COLOUR
     if ctx.shop_notice and time.monotonic() < ctx.shop_notice[1]:
-        title = ctx.shop_notice[0]
+        points_text, points_colour = ctx.shop_notice[0], SHOP_NOTICE_COLOUR
     # Seeing an item in the shop sends a hint for it: the rows shown when the shop is opened, and a
     # row's next item once buying it brings that up.
     if ctx.server is not None and ctx.shop_hint_rows:
@@ -610,7 +658,7 @@ async def run_shop(ctx: TsfpContext, levels: dict[str, int]) -> None:
         if unhinted:
             ctx.shop_hinted.update(unhinted)
             await ctx.send_msgs([{"cmd": "LocationScouts", "locations": unhinted, "create_as_hint": 2}])
-    picks = ctx.shop_menu.update(dolphin, title, rows)
+    picks = ctx.shop_menu.update(dolphin, header, points_text, points_colour, rows)
     if ctx.shop_menu.just_opened:
         ctx.shop_hint_rows = set(range(game_data.SHOP_ROWS))
     for k in picks:
@@ -624,13 +672,13 @@ async def run_shop(ctx: TsfpContext, levels: dict[str, int]) -> None:
             continue
         if price > points:
             logger.debug(f"Not enough points for that: it costs {price}, you have {points}.")
-            ctx.shop_notice = (f"Not Enough Points!\n{points} Points", time.monotonic() + SHOP_NOTICE_SECONDS)
+            ctx.shop_notice = ("Not Enough Points!", time.monotonic() + SHOP_NOTICE_SECONDS)
             continue
         ctx.shop_bought.add(location)
         ctx.shop_hint_rows.add(k)                  # its next item, if a restock has brought one
         ctx.shop_spent = (ctx.shop_spent or 0) + price
         points -= price
-        logger.debug(f"Bought {rows[k]} ({points} points left).")
+        logger.debug(f"Bought {rows[k].name} for {price} ({points} points left).")
         info = ctx.locations_info[location]
         if info.player == ctx.slot and info.item in game_data.AWARD_SNAPSHOT_ITEMS:
             ctx.award_hide.add(info.item)          # bought here: not news on the award screen
@@ -778,6 +826,9 @@ async def dolphin_sync_task(ctx: TsfpContext) -> None:
                 # Objectives can only be seen at the moment they complete, so watch them even
                 # while the server connection is down; they are sent as soon as it is back.
                 ctx.objectives_found |= ctx.objective_tracker.poll(dolphin)
+                for entry in ctx.kill_tracker.poll(dolphin):
+                    if entry in game_data.KILL_LOCATION_IDS:
+                        ctx.kills_found.add(game_data.KILL_LOCATION_IDS[entry])
                 # Only act once we are logged in AND our item list has had time to
                 # arrive, otherwise we'd briefly relock things the player really owns.
                 if ctx.slot is not None and ctx.items_ready():
@@ -801,6 +852,11 @@ async def dolphin_sync_task(ctx: TsfpContext) -> None:
                                 logger.error(f"{name}: easier trophy requirements are NOT active (the game's "
                                              "values are not what the client expects).")
                         ctx.easier_logged = easier
+                    if ctx.full_reserve_ammo:
+                        ctx.reserve_ammo.poll(dolphin)
+                    if ctx.bag_carrier_can_shoot:
+                        game_state.enforce_bag_carrier_can_shoot(dolphin)
+                    await apply_preferences(ctx)
                     levels = game_state.read_trophy_levels(dolphin)
                     await check_locations(ctx, levels, game_state.story_location_ids(dolphin))
                     if ctx.shop_size:

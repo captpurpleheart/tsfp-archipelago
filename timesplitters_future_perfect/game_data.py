@@ -24,7 +24,7 @@ UNLOCKS     The game decides whether something is unlocked by evaluating a small
 from dataclasses import dataclass
 
 GAME_NAME = "TimeSplitters Future Perfect"
-WORLD_VERSION = "1.5.0"     # keep in step with archipelago.json
+WORLD_VERSION = "1.6.0"     # keep in step with archipelago.json
 
 # The first 6 bytes of emulated memory (0x80000000) are the disc's game ID.
 GAME_ID_ADDRESS = 0x80000000
@@ -560,6 +560,17 @@ def weapon_item_name(name: str) -> str:
 
 WEAPON_ITEM_NAMES: tuple[str, ...] = tuple(weapon_item_name(w[0]) for w in WEAPONS)
 
+# ---- Weapons Start with Full Reserve Ammo ----
+# Player 1's reserve ammo: one halfword per ammo type from player 1's state + 0x61E (found in the
+# game with tools/tsfp_reserve_watch.py: the LX-18 at +0x624, type 3; Grenades at +0x64A, type 22;
+# the Flare Gun at +0x668, type 37; player 1's state was 0x80BA0EE0). The most of
+# each type you can carry is the first word of its 0xE0-byte record from AMMO_TABLE (what the
+# Reserve Ammo buffs raise).
+RESERVE_AMMO_OFFSET = 0x61E
+AMMO_TABLE = 0x8042E238
+AMMO_RECORD_SIZE = 0xE0
+AMMO_TYPE_COUNT = 44
+
 # ---- Weapon buffs ----
 # Whole-number weapon stats the client can raise: clip size and bullets per shot in the weapon
 # table (0x29C bytes per weapon from 0x80432D7C; found with Ralf's weapon modifier codes on
@@ -592,7 +603,7 @@ WEAPON_BUFFS: tuple[tuple[str, str, int, int, float, int, bool], ...] = (
     ("Machine Gun", "Clip Size", 0x80437E60, 32, 0.25, 3, False),
     ("Injector", "Clip Size", 0x804390A4, 8, 0.25, 3, True),
     ("SBP500", "Clip Size", 0x80439340, 64, 0.25, 3, False),
-    ("Pistol 9mm", "Reserve Ammo", 0x8042E318, 60, 0.25, 3, False),
+    ("Pistol 9mm", "Reserve Ammo", 0x8042E318, 60, 0.25, 3, False),        # ammo type 1
     ("Kruger 9mm", "Reserve Ammo", 0x8042E3F8, 60, 0.25, 3, False),
     ("LX-18", "Reserve Ammo", 0x8042E4D8, 60, 0.25, 3, False),
     ("Minigun", "Reserve Ammo", 0x8042E5B8, 400, 0.25, 3, False),
@@ -631,7 +642,7 @@ WEAPON_BUFFS: tuple[tuple[str, str, int, int, float, int, bool], ...] = (
 
 
 def weapon_buff_item_name(weapon: str, stat: str, change: float) -> str:
-    return f"Weapon Buff - {weapon} - +{round(change * 100)}% {stat}"
+    return f"{weapon} +{round(change * 100)}% {stat}"
 
 
 def weapon_buff_value(normal: int, change: float, copies: int) -> int:
@@ -672,7 +683,7 @@ STARTING_ARMOUR_CHALLENGE_GROUPS = ("Behead The Undead", "TimeSplitters 'Story' 
 # when the mission loads. Per option: (address, normal value, easier value), in seconds or points.
 EASIER_TROPHIES: dict[str, tuple[tuple[int, int, int], ...]] = {
     # Astro Jocks: finish in this time or less. Silver, Gold, Platinum.
-    "easier_astro_jocks": ((0x80462B1C, 150, 180), (0x80462B30, 135, 150), (0x80462B44, 120, 135)),
+    "easier_astro_jocks": ((0x80462B1C, 150, 180), (0x80462B30, 135, 165), (0x80462B44, 120, 150)),
     # Rumble In The Jungle: finish in this time or less. Silver and Gold keep their normal times.
     "easier_rumble_in_the_jungle": ((0x80462394, 240, 240), (0x804623A8, 210, 210), (0x804623BC, 170, 195)),
     # Cut-Out Shoot-Out: Platinum scores for Hart Attack, Come Hell Or High Water, Balls Of Steel.
@@ -1155,9 +1166,10 @@ _MISSION_PREFIXES = ("AL - ", "HL - ", "EL - ", "Challenge - ")
 
 def short_item_name(game: str, name: str) -> str:
     """A TimeSplitters item's name as the award screen and the shop show it: a mission by its own
-    name ("AL - Beginners Series - Adios Amigos!" -> "Adios Amigos!"), a weapon buff as "<weapon>
-    <buff>" ("Weapon Buff - Pistols - +25% Reserve Ammo" -> "Pistols +25% Reserve Ammo") and a
-    TimeSplitters 2 cartridge without "Temporal Uplink - ". Other games' items are unchanged."""
+    name ("AL - Beginners Series - Adios Amigos!" -> "Adios Amigos!"), a weapon buff from an older
+    seed as "<weapon> <buff>" ("Weapon Buff - Pistols - +25% Reserve Ammo" -> "Pistols +25% Reserve
+    Ammo", the name buffs have now) and a TimeSplitters 2 cartridge without "Temporal Uplink - ".
+    Other games' items are unchanged."""
     if game not in (GAME_NAME, TS2_GAME_NAME):
         return name
     if name.startswith(_MISSION_PREFIXES) and name.count(" - ") >= 2:
@@ -1175,6 +1187,281 @@ def trophy_filler_item_name(grade: str) -> str:
 
 TROPHY_FILLER_ITEM_NAMES: tuple[str, ...] = tuple(trophy_filler_item_name(t[0]) for t in TROPHY_FILLERS)
 TROPHY_FILLER_POINTS = {trophy_filler_item_name(grade): points for grade, points, _w in TROPHY_FILLERS}
+
+
+# ---- Charactersanity (Arcade League only) ----
+# A "Kill X" location for each character that is an enemy in at least one Arcade League mission
+# (casts recorded in the game with tools/tsfp_mission_cast.py; every mission's cast is fixed).
+# Teammates don't count. (character list number, name, missions where it is an enemy)
+CHARACTERSANITY: tuple[tuple[int, str, tuple[str, ...]], ...] = (
+    (0, 'Cortez', ('Pirate Gold', 'Astro Jocks')),
+    (7, 'Jo-Beth Casey', ('Bag Slag',)),
+    (8, 'Amy Chen', ('Bag Slag',)),
+    (10, 'R-110', ('Lip Up Fatty',)),
+    (11, 'Victorian Crow', ('Zany Zeppelin',)),
+    (16, 'Captain Fitzgerald', ('Toy Soldiers',)),
+    (17, 'Nobby Peters', ('Rumble In The Jungle',)),
+    (19, 'Tommy Jenkins', ('Toy Soldiers',)),
+    (22, 'Comrade Papadov', ('Rockets 101',)),
+    (23, 'Warrant Officer Cain', ('Zany Zeppelin',)),
+    (26, 'The Jungle Queen', ('Pirate Gold',)),
+    (29, 'Jim Smith', ('Zany Zeppelin',)),
+    (30, 'Fergal Stack', ('Commuting Will Kill You', 'Zany Zeppelin')),
+    (32, 'Booty Guard', ('Bag Slag',)),
+    (33, 'Kitten Celeste', ('Bag Slag',)),
+    (36, 'Henchman', ('Rockets 101',)),
+    (38, 'Vlad the Installer', ('Commuting Will Kill You', 'Freak Unique')),
+    (39, 'Leonid', ('Freak Unique',)),
+    (40, 'Oleg', ('Freak Unique',)),
+    (41, 'Dr. Peabody', ('Rockets 101', 'Commuting Will Kill You', 'Outbreak Hotel', 'Missile Bunker')),
+    (42, 'Nurse Gulag', ('Commuting Will Kill You', 'Outbreak Hotel', 'Missile Bunker')),
+    (43, 'The Deerhaunter', ('Big Game Hunt',)),
+    (44, 'Carrion Carcass', ('I Like Dead People',)),
+    (45, 'Headsprouter', ('Vamping In Venice', 'I Like Dead People')),
+    (47, 'Clip Clamp', ('I Like Dead People',)),
+    (49, 'Gideon Gout', ('I Like Dead People',)),
+    (50, 'Daisy Dismay', ('I Like Dead People',)),
+    (55, 'Gladstone', ('I Like Dead People', 'Zany Zeppelin')),
+    (56, 'Blanche Deadwood', ('Vamping In Venice',)),
+    (57, 'Gaston Boucher', ('Ninja Garden',)),
+    (58, 'Dr. Lancet', ('Rockets 101', 'Outbreak Hotel', 'Missile Bunker')),
+    (60, 'Nurse Tourniquet', ('Outbreak Hotel',)),
+    (61, 'Nurse Sputum', ('I Like Dead People',)),
+    (65, 'Brother Bartholomew', ('Divine Immolation', 'Outbreak Hotel', 'Missile Bunker')),
+    (66, 'Sister Faith', ('Divine Immolation', 'Outbreak Hotel', 'Missile Bunker')),
+    (67, 'Envirosuit', ('Missile Bunker', 'Astro Jocks')),
+    (68, 'Neophyte Lucian', ('Commuting Will Kill You', 'Astro Jocks')),
+    (69, 'Neophyte Constance', ('Commuting Will Kill You',)),
+    (70, 'Security', ('Missile Bunker', 'Astro Jocks')),
+    (72, 'Inceptor', ('Astro Jocks',)),
+    (76, 'SecuriDroid XP', ('Old Blaggers',)),
+    (77, 'The General', ('Astro Jocks',)),
+    (78, 'Private Hicks', ('Toy Soldiers', 'Rumble In The Jungle', 'Astro Jocks')),
+    (79, 'Private Jones', ('Toy Soldiers', 'Rumble In The Jungle')),
+    (81, 'Mordecai Jones', ('Astro Jocks',)),
+    (84, 'Prison Officer', ('Lip Up Fatty',)),
+    (85, 'Lt. Black', ('Rumble In The Jungle',)),
+    (86, 'INSETICK SD/12', ('Lip Up Fatty', 'Zone Control')),
+    (87, 'INSETICK SK/10', ('Lip Up Fatty', 'Zone Control')),
+    (88, 'PROMETHEUS SD/7', ('Lip Up Fatty',)),
+    (89, 'PROMETHEUS SD/8', ('Lip Up Fatty',)),
+    (90, 'GOLIATH SD/9', ('Lip Up Fatty',)),
+    (94, 'Monkey', ('Rockets 101', 'Pirate Gold', 'Zany Zeppelin')),
+    (95, 'Cyborg Chimp', ('Virtual Brutality',)),
+    (96, 'Brains', ('Screw Loose',)),
+    (97, 'Ninja Monkey', ('Ninja Garden',)),
+    (98, 'Renzo', ('Toy Soldiers', 'Rumble In The Jungle', 'Zany Zeppelin')),
+    (99, 'Goddard', ('Toy Soldiers', 'Rumble In The Jungle')),
+    (100, 'Schmidt', ('Rumble In The Jungle',)),
+    (101, 'Jacque De La Morte', ('Rockets 101', 'Zany Zeppelin')),
+    (103, 'Mr. Underwood', ('Rockets 101', 'Zany Zeppelin')),
+    (104, 'Sewer Zombie', ('Vamping In Venice',)),
+    (105, 'Undead Priest', ('Divine Immolation',)),
+    (106, 'Crypt Zombie', ('Vamping In Venice',)),
+    (107, 'Maiden', ('Bag Slag',)),
+    (108, 'Changeling', ('Vamping In Venice',)),
+    (110, 'Jared Slim', ('Toy Soldiers', 'The Dead, The Bad And The Silly')),
+    (111, 'Venus', ('The Dead, The Bad And The Silly',)),
+    (112, 'Chastity', ('Commuting Will Kill You',)),
+    (113, 'Ghost', ('Commuting Will Kill You',)),
+    (115, 'Riot Officer', ('Toy Soldiers',)),
+    (116, 'Mischief', ('Freak Unique',)),
+    (117, 'Mr. Giggles', ('Freak Unique',)),
+    (119, 'Stumpy', ('Freak Unique',)),
+    (121, 'Kypriss', ('Divine Immolation',)),
+    (122, 'Stone Golem', ('Pirate Gold',)),
+    (123, 'Aztec Warrior', ('Pirate Gold',)),
+    (124, 'High Priest', ('Divine Immolation', 'Pirate Gold')),
+    (125, 'Dinosaur', ('Divine Immolation', 'Pirate Gold')),
+    (126, 'Braces', ('Zany Zeppelin',)),
+    (127, 'Handyman', ('Sock It To Them',)),
+    (128, 'Candi Skyler', ('Bag Slag',)),
+    (130, 'Calamari', ('Ninja Garden',)),
+    (131, 'Corporal Hart', ('Rumble In The Jungle',)),
+    (133, 'Snowman', ('Dam Cold Out Here!',)),
+    (137, 'Duckman Drake', ('Ninja Garden',)),
+    (138, 'Koozer Mox', ('A Pox Of Mox',)),
+    (139, 'Teeth Mummy', ('Pirate Gold',)),
+    (145, 'The Shoal', ('Oh Shoal-O-Mio',)),
+    (148, 'Lt. Christine Malone', ('Front Loaded',)),
+    (149, 'Eli Scrubs', ('The Dead, The Bad And The Silly',)),
+)
+
+
+def kill_location_name(name: str) -> str:
+    return f"Kill {name}"
+
+
+def kill_location_id(entry: int) -> int:
+    return BASE_ID + 1300 + entry
+
+
+# Kills are read from the match statistics: player 1's numbers have one 0x18-byte entry per
+# player from +0x6FC, starting with how many times player 1 killed that player (float). Player k's
+# character state is k states (0xEA0 bytes each) after player 1's, with +0x08 = k. Its name is the
+# pointer at +0x70 into the game's main text (based at KILL_TEXT_BASE); the offset there names
+# the character list entry (PROMETHEUS SD/8's name is a separate text, 0x46C4). Its team is +0x84.
+MATCH_STATS_SIZE = 0x90C
+MATCH_KILLS_OF = 0x6FC
+MATCH_KILLS_OF_STRIDE = 0x18
+MATCH_PLAYER_COUNT = 16
+STATE_STRIDE = 0xEA0
+STATE_PLAYER_NUMBER = 0x08
+STATE_NAME = 0x70
+STATE_TEAM = 0x84
+KILL_TEXT_BASE = 0xA026B000
+NAME_OFFSET_ENTRIES: dict[int, int] = {
+    0x418A: 0,
+    0x4227: 1,
+    0x4346: 2,
+    0x48D9: 3,
+    0x4191: 4,
+    0x41E4: 5,
+    0x4237: 6,
+    0x4147: 7,
+    0x43A8: 8,
+    0x4351: 9,
+    0x42A7: 10,
+    0x42EE: 11,
+    0x42FD: 12,
+    0x4172: 13,
+    0x417D: 14,
+    0x48D4: 15,
+    0x489C: 16,
+    0x4880: 17,
+    0x488D: 18,
+    0x4872: 19,
+    0x41C9: 20,
+    0x41AD: 21,
+    0x41B9: 22,
+    0x42AD: 23,
+    0x42C2: 24,
+    0x45E1: 25,
+    0x40B1: 26,
+    0x42D8: 27,
+    0x48EE: 28,
+    0x48F9: 29,
+    0x4659: 30,
+    0x4205: 31,
+    0x4563: 32,
+    0x41D5: 33,
+    0x41FA: 34,
+    0x4317: 35,
+    0x41F1: 36,
+    0x4308: 37,
+    0x44FA: 38,
+    0x450D: 39,
+    0x4514: 40,
+    0x4525: 41,
+    0x4519: 42,
+    0x43F8: 43,
+    0x428B: 44,
+    0x4339: 45,
+    0x4155: 46,
+    0x44AE: 47,
+    0x4328: 48,
+    0x445E: 49,
+    0x446A: 50,
+    0x445A: 51,
+    0x4412: 52,
+    0x4420: 53,
+    0x4483: 54,
+    0x4408: 55,
+    0x443F: 56,
+    0x4256: 57,
+    0x43ED: 58,
+    0x4477: 59,
+    0x48B6: 60,
+    0x48C7: 61,
+    0x427D: 62,
+    0x48AF: 63,
+    0x4330: 64,
+    0x462C: 65,
+    0x4614: 66,
+    0x4640: 67,
+    0x4377: 68,
+    0x4364: 69,
+    0x4583: 70,
+    0x4606: 71,
+    0x4387: 72,
+    0x4621: 73,
+    0x4265: 74,
+    0x4912: 75,
+    0x458C: 76,
+    0x493A: 77,
+    0x426F: 78,
+    0x4946: 79,
+    0x43B1: 80,
+    0x43C0: 81,
+    0x43CF: 82,
+    0x429B: 83,
+    0x4430: 84,
+    0x4450: 85,
+    0x4247: 86,
+    0x4903: 87,
+    0x43DC: 88,
+    0x46C4: 89,
+    0x4390: 90,
+    0x439D: 91,
+    0x464B: 92,
+    0x459B: 93,
+    0x40D6: 94,
+    0x40C9: 95,
+    0x40C2: 96,
+    0x46D5: 97,
+    0x46F0: 98,
+    0x46FE: 99,
+    0x46F6: 100,
+    0x473A: 101,
+    0x40E4: 102,
+    0x421A: 103,
+    0x474D: 104,
+    0x412E: 105,
+    0x475A: 106,
+    0x4767: 107,
+    0x492F: 108,
+    0x4921: 109,
+    0x476E: 110,
+    0x4779: 111,
+    0x477F: 112,
+    0x4788: 113,
+    0x413C: 114,
+    0x4865: 115,
+    0x478E: 116,
+    0x4797: 117,
+    0x47A2: 118,
+    0x47AD: 119,
+    0x47B4: 120,
+    0x47B9: 121,
+    0x47C1: 122,
+    0x47CD: 123,
+    0x47DB: 124,
+    0x47E7: 125,
+    0x40DD: 126,
+    0x47F0: 127,
+    0x420D: 128,
+    0x4163: 129,
+    0x4804: 130,
+    0x4815: 131,
+    0x4823: 132,
+    0x480D: 133,
+    0x4831: 134,
+    0x483A: 135,
+    0x4847: 136,
+    0x4857: 137,
+    0x47F9: 138,
+    0x4706: 139,
+    0x4727: 140,
+    0x4127: 141,
+    0x46E2: 142,
+    0x4954: 143,
+    0x495A: 144,
+    0x496C: 145,
+    0x4976: 146,
+    0x497B: 147,
+    0x4712: 148,
+    0x4985: 149,
+}
 
 
 LOCATION_NAME_TO_ID: dict[str, int] = {
@@ -1195,7 +1482,12 @@ LOCATION_NAME_TO_ID: dict[str, int] = {
     },
     **{name: location_id for name, location_id, _missions, _kind in MILESTONES},
     **{shop_location_name(k): shop_location_id(k) for k in range(SHOP_MAX)},
+    **{kill_location_name(name): kill_location_id(entry) for entry, name, _missions in CHARACTERSANITY},
 }
+
+KILL_LOCATION_IDS: dict[int, int] = {entry: kill_location_id(entry) for entry, _name, _missions in CHARACTERSANITY}
+_MISSION_NAMES = {m.name for m in MISSIONS if m.prefix in ("AL", "HL", "EL")}
+assert all(set(missions) <= _MISSION_NAMES for _entry, _name, missions in CHARACTERSANITY)
 
 # ---- Damage resistances ----
 # Every hit on a character ends in 0x8008DCD4 (armour, then health: Story Mode) or 0x8008DDE8 (the
@@ -1359,24 +1651,27 @@ ITEM_NAME_TO_ID: dict[str, int] = {
 
 
 # ---- Archipelago Shop: the menu ----
-# Extras > View Movies becomes the shop: 15 rows, each one shop location's item and price; A buys
-# it with points. Shop location k is row k % 15 of batch k // 15; each batch after the first needs
-# one more Progressive Shop Restock. Confirmed in game with tools/tsfp_shop_test.py (see the shop
-# research notes):
+# Extras > View Movies becomes the shop. Layout as tried out with tools/tsfp_shop_layout.py:
+#   * a header row above the list: "Items  ( Restock Items: N )" on the left, the points on the
+#     right, and a line under it that fades in from each end, like the game's own borders;
+#   * 15 rows (11 shown before it scrolls), each with its item on the left, in the colour of its
+#     kind, and its price on the right.
+# How (see the shop layout notes):
 #   * the movie screen (record 0x80476610, builder 0x802DB054), the Extras screen (0x804771B8,
-#     0x802DF050) and the main menu (0x804771E8, 0x802DF25C) are started through wrappers of ours
-#     that clear Dolphin's copy of their builder (icbi) first, so the code changes below take effect
-#     every time they open; the movie screen's wrapper also counts openings;
-#   * the movie screen lists every row (its two "seen this movie?" calls become li r3, 1), stops
-#     at 15 rows instead of 20, uses a wider box (a 120.0 constant instead of 55.0) and a smaller
-#     row font (flags 0x32100 instead of 0x32200);
-#   * its rows' A-press callback becomes ours: it reports row + 1 in SHOP_PICK (unless a press is
-#     already waiting there). A movie never plays; the client decides what A does;
-#   * the movie title, the Extras title, the "View Movies" row and the main menu's "Extras" load
-#     our texts (lis/addi in place of li ID / bl the text lookup);
+#     0x802DF050) and the main menu (0x804771E8, 0x802DF25C) are started through wrappers that clear
+#     Dolphin's copy of their builder (icbi), so the code changes below take effect every time;
+#     the movie screen's wrapper also counts openings;
+#   * every row (and the header) gets our draw routine in its +0x50 slot. The menu calls it each
+#     frame with the row's rectangle, before drawing the row's own text. It points the row's
+#     colour table (+0x90) at one of ours (the game's own, with the chosen states' colour
+#     replaced), so the game draws the item name in its kind's colour; then it draws the right-hand
+#     text (price / points) and, for the header, the line;
+#   * the header is a text row added just before the list starts (in place of "li r3, 9" before
+#     0x8003E2A8, which also says how many rows show), so it doesn't scroll;
+#   * A on a row runs our routine: it reports row + 1 in SHOP_PICK (unless a press is waiting);
 #   * row texts: each movie's text ID (table 0x80471C54, +0xC) is a made-up ID that makes the game
-#     read one of our text slots (award_text_id). The game reads a row's text as it draws it, and
-#     centres it again, so the client simply rewrites a row's text when it changes.
+#     read one of our text slots (award_text_id). The game reads texts and colours as it draws, so
+#     the client just rewrites them when they change.
 SHOP_TEXT_TABLE = AWARD_TEXT_TABLE
 SHOP_MOVIE_TABLE = 0x80471C54                    # 20 x 0x24 bytes, +0xC = the movie's text ID
 SHOP_MOVIE_RECORD, SHOP_MOVIE_BUILDER, SHOP_MOVIE_END = 0x80476610, 0x802DB054, 0x802DB220
@@ -1384,56 +1679,168 @@ SHOP_EXTRAS_RECORD, SHOP_EXTRAS_BUILDER, SHOP_EXTRAS_END = 0x804771B8, 0x802DF05
 SHOP_MAIN_RECORD, SHOP_MAIN_BUILDER, SHOP_MAIN_END = 0x804771E8, 0x802DF25C, 0x802DF568
 SHOP_WIDE_CONSTANT = 0x8061A3A8                  # r2 - 0x1238: 120.0, the shop box's width
 SHOP_WIDE_VALUE = 0x42F00000
-SHOP_ROW_FLAGS = 0x32100                         # the user's choice (the game's: 0x32200)
+# The user's choices (tools/tsfp_shop_layout.py)
+SHOP_ROW_FLAGS = 0x26100                         # small font, capitals, left-aligned (game: 0x32200)
+SHOP_HEADER_FLAGS = 0x6104                       # the same, plus 4: can't be selected
+SHOP_ROWS_SHOWN = 11                             # before it scrolls (game: 9)
+SHOP_MARGIN = 20.0                               # right-hand text: pixels in from the box's edge
+SHOP_LINE_COLOUR = 0x8F8F8F
+SHOP_LINE_THICKNESS, SHOP_LINE_FADE = 2.0, 150.0
+SHOP_ALPHA = 0x80                                # full opacity (the game's colours run 00-7F)
+# Colours (the game's text colours run 00-7F per channel: Archipelago's usual colours, halved)
+SHOP_KIND_COLOURS = {"progression": 0x584D78, "useful": 0x374674, "filler": 0x007777, "trap": 0x7D4039}
+SHOP_PRICE_COLOUR = 0x666666
+SHOP_PURCHASED_COLOUR = 0x333333
+SHOP_HEADER_COLOUR = 0x666666
+SHOP_POINTS_COLOUR = 0x447722
+SHOP_KIND_STATES = (0, 2, 3, 5)                  # colour-table states that take the kind colour
+SHOP_TABLE_STATES = 6                            # 8 bytes each (two RGBA colours)
 
-# Low memory (0x80001800-0x8000180B is the system's; the client's other code starts at 0x80002000).
+# Game functions the draw routine calls
+_ADD_ROW = 0x8003EA8C                            # (text, index, flags, A routine, draw routine, f1)
+_SET_FONT = 0x80009244
+_TEXT_MODE, _TEXT_MODE_B = 0x8016F00C, 0x8016E8AC
+_TEXT_WIDTH = 0x80009914                         # (text) -> f1
+_DRAW_TEXT = 0x8000BAFC                          # (text, RGBA, f1 x, f2 y)
+_FADE_COLOUR = 0x80132348                        # (RGBA, f1 fade) -> RGBA
+_QUAD = 0x8016F7D8                               # (f1-f4 x1 y1 x2 y2; r3-r6 colours TL TR BL BR, byte-reversed)
+
+# Low memory: code and row names in 0x80001840-0x80002000 (0x80001800-0x8000180B is the system's;
+# the resistance code starts at 0x80002000), the rest in 0x80002240-0x80002800 (before the award
+# screen's code).
 SHOP_MOVIE_WRAPPER = 0x80001840
 SHOP_EXTRAS_WRAPPER = 0x80001880
 SHOP_MAIN_WRAPPER = 0x800018C0
-SHOP_CALLBACK = 0x80001900
-SHOP_PICK = 0x80001920                           # row + 1 of the last A press, 0 = none waiting
-SHOP_OPENED = 0x80001924                         # how many times the shop has been opened
-SHOP_SLOTS = 0x80001940                          # 15 text pointers, one per row
-SHOP_TEXTS = 0x80001980                          # 15 x 80 bytes for rows, then 4 x 64
-SHOP_ROW_TEXT_SIZE, SHOP_TEXT_SIZE = 80, 64
-SHOP_TITLE, SHOP_EXTRAS_TITLE, SHOP_MENU_ROW, SHOP_MAIN_ROW = 15, 16, 17, 18   # text numbers
-SHOP_AREA_END = SHOP_TEXTS + SHOP_ROWS * SHOP_ROW_TEXT_SIZE + 4 * SHOP_TEXT_SIZE
-assert SHOP_AREA_END <= RESIST_CAVE
-SHOP_NAMES = {SHOP_EXTRAS_TITLE: "Extras & Shop", SHOP_MENU_ROW: "Archipelago Shop", SHOP_MAIN_ROW: "Extras & Shop"}
+SHOP_CALLBACK = 0x80001900                       # A pressed on a row
+SHOP_HEADER_CAVE = 0x80001920
+SHOP_DRAW = 0x80001980                           # up to SHOP_PICK
+SHOP_PICK = 0x80001BC0                           # row + 1 of the last A press, 0 = none waiting
+SHOP_OPENED = 0x80001BC4                         # how many times the shop has been opened
+SHOP_ORIG_TABLE = 0x80001BC8                     # the game's colour table for rows (seen by the draw routine)
+SHOP_READY = 0x80001BCC                          # 1 once our colour tables are built
+SHOP_SLOTS = 0x80001BD0                          # 15 text pointers, one per row (0x3C)
+SHOP_NAME_SIZE = 64
+SHOP_NAMES = 0x80001C10                          # 15 x 64: the rows' item names
+SHOP_AREA_END = SHOP_NAMES + 15 * SHOP_NAME_SIZE  # 0x80001FD0
+SHOP_AREA2 = 0x80002240
+SHOP_SETTINGS = SHOP_AREA2                       # floats / words, see SHOP_SETTING
+SHOP_SETTING = {name: SHOP_SETTINGS + 4 * k for k, name in enumerate(
+    ("shown", "header_flags", "margin", "line_colour", "line_inset", "line_thickness", "line_y", "line_fade",
+     "line_mode"))}
+SHOP_RIGHT_COLOURS = SHOP_AREA2 + 0x40           # 16 words: slot 0 = header, 1-15 = rows
+SHOP_TABLES = SHOP_AREA2 + 0x80                  # 16 x 48: each slot's colour table
+SHOP_TABLE_SIZE = 8 * SHOP_TABLE_STATES
+SHOP_RIGHT_SIZE = 20
+SHOP_RIGHT_TEXTS = SHOP_TABLES + 16 * SHOP_TABLE_SIZE   # 16 x 20
+SHOP_TEXT_SIZE = 48
+SHOP_HEADER, SHOP_TITLE, SHOP_EXTRAS_TITLE, SHOP_MENU_ROW, SHOP_MAIN_ROW = range(5)   # 48-byte texts
+SHOP_TEXTS = SHOP_RIGHT_TEXTS + 16 * SHOP_RIGHT_SIZE
+SHOP_AREA2_END = SHOP_TEXTS + 5 * SHOP_TEXT_SIZE
+assert SHOP_AREA_END <= RESIST_CAVE and RESIST_END <= SHOP_AREA2 and SHOP_AREA2_END <= AWARD_CAVE
+SHOP_NAMES_TEXT = {SHOP_TITLE: "Archipelago Shop", SHOP_EXTRAS_TITLE: "Extras & Shop",
+                   SHOP_MENU_ROW: "Archipelago Shop", SHOP_MAIN_ROW: "Extras & Shop"}
 
 
 def shop_text_address(n: int) -> int:
-    if n < SHOP_ROWS:
-        return SHOP_TEXTS + SHOP_ROW_TEXT_SIZE * n
-    return SHOP_TEXTS + SHOP_ROW_TEXT_SIZE * SHOP_ROWS + SHOP_TEXT_SIZE * (n - SHOP_ROWS)
+    return SHOP_TEXTS + SHOP_TEXT_SIZE * n
 
 
-def shop_text_size(n: int) -> int:
-    return SHOP_ROW_TEXT_SIZE if n < SHOP_ROWS else SHOP_TEXT_SIZE
+def shop_kind(flags: int) -> str:
+    """An item's kind from its NetworkItem flags."""
+    if flags & 0b001:
+        return "progression"
+    if flags & 0b010:
+        return "useful"
+    if flags & 0b100:
+        return "trap"
+    return "filler"
+
+
+# ---- a small PowerPC assembler for the shop's routines ----
+def _d(op: int, d: int, a: int, imm: int) -> int:
+    return (op << 26) | (d << 21) | (a << 16) | (imm & 0xFFFF)
+
+
+def _li(d, v): return _d(14, d, 0, v)
+def _addi(d, a, v):
+    assert a != 0, "addi with rA = 0 is li"
+    return _d(14, d, a, v)
+def _lis(d, v): return _d(15, d, 0, v)
+def _lwz(d, off, a): return _d(32, d, a, off)
+def _stw(s, off, a): return _d(36, s, a, off)
+def _lbz(d, off, a): return _d(34, d, a, off)
+def _lfs(d, off, a): return _d(48, d, a, off)
+def _stfs(s, off, a): return _d(52, s, a, off)
+def _cmpwi(a, v): return _d(11, 0, a, v)
+def _cmplwi(a, v): return _d(10, 0, a, v)
+def _cmplw(a, b): return (31 << 26) | (a << 16) | (b << 11) | (32 << 1)
+def _mulli(d, a, v): return _d(7, d, a, v)
+def _mr(a, s): return (31 << 26) | (s << 21) | (a << 16) | (s << 11) | (444 << 1)
+def _add(d, a, b): return (31 << 26) | (d << 21) | (a << 16) | (b << 11) | (266 << 1)
+def _lwbrx(d, b): return (31 << 26) | (d << 21) | (b << 11) | (534 << 1)
+def _fsubs(d, a, b): return (59 << 26) | (d << 21) | (a << 16) | (b << 11) | (20 << 1)
+def _fadds(d, a, b): return (59 << 26) | (d << 21) | (a << 16) | (b << 11) | (21 << 1)
+def _fmadds(d, a, c, b): return (59 << 26) | (d << 21) | (a << 16) | (b << 11) | (c << 6) | (29 << 1)  # a*c+b
+def _stmw(s, off, a): return _d(47, s, a, off)
+def _lmw(d, off, a): return _d(46, d, a, off)
+def _slwi(a, s, n): return (21 << 26) | (s << 21) | (a << 16) | (n << 11) | (0 << 6) | ((31 - n) << 1)
+_MFLR, _MTLR, _BLR = 0x7C0802A6, 0x7C0803A6, 0x4E800020
+_CONDITIONS = {"beq": 0x41820000, "bne": 0x40820000, "bge": 0x40800000, "blt": 0x41800000, "bnelr": None}
+
+
+def _assemble(start: int, items: list) -> tuple[int, ...]:
+    """Words and labels; ("b"/"bl"/"beq"/"bne"/"bge"/"blt", label or address) for branches."""
+    labels, words = {}, []
+    for item in items:
+        if isinstance(item, str):
+            labels[item] = start + 4 * len(words)
+        else:
+            words.append(item)
+    out = []
+    for k, item in enumerate(words):
+        pc = start + 4 * k
+        if isinstance(item, tuple):
+            kind, target = item
+            target = labels.get(target, target)
+            if kind in ("b", "bl"):
+                out.append(0x48000000 | ((target - pc) & 0x03FFFFFC) | int(kind == "bl"))
+            else:
+                assert target in labels.values(), "conditional branches stay inside the routine"
+                out.append(_CONDITIONS[kind] | ((target - pc) & 0xFFFC))
+        else:
+            out.append(item)
+    return tuple(out)
+
+
+def _lo(address: int) -> int:
+    assert address & 0xFFFF < 0x8000
+    return address & 0xFFFF
 
 
 def _shop_load_text(n: int) -> tuple[int, int]:
     """lis r3, 0x8000 / addi r3, r3, text: in place of li r3, ID / bl the text lookup."""
-    return 0x3C608000, 0x38630000 | (shop_text_address(n) & 0xFFFF)
+    return _lis(3, 0x8000), _addi(3, 3, _lo(shop_text_address(n)))
 
 
 def _shop_flag_words(flags: int) -> tuple[int, int]:
     """lis r29, high / addi r5, r29, low (addi adds a signed low half)."""
-    return 0x3FA00000 | ((flags + 0x8000) >> 16) & 0xFFFF, 0x38BD0000 | (flags & 0xFFFF)
+    return _lis(29, ((flags + 0x8000) >> 16) & 0xFFFF), _addi(5, 29, flags & 0xFFFF)
 
 
 # (address, the game's word, ours)
 SHOP_CODE_CHANGES = (
-    (0x802DB078, 0x4BEE6175, 0x38600001),                          # bl movie seen? -> li r3, 1
-    (0x802DB108, 0x4BEE60E5, 0x38600001),
+    (0x802DB078, 0x4BEE6175, _li(3, 1)),                           # bl movie seen? -> li r3, 1
+    (0x802DB108, 0x4BEE60E5, _li(3, 1)),
     (0x802DB094, 0x386019AA, _shop_load_text(SHOP_TITLE)[0]),      # li r3, 6570 (title)
     (0x802DB098, 0x4BD2B125, _shop_load_text(SHOP_TITLE)[1]),
     (0x802DB0A0, 0xC022EB58, 0xC022EDC8),                          # lfs r1, 55.0 -> 120.0 (box width)
-    (0x802DB0F0, 0x3C60802E, 0x3C608000),                          # lis r3, high(callback)
-    (0x802DB100, 0x3BC3B010, 0x3BC30000 | SHOP_CALLBACK & 0xFFFF), # addi r30, r3, low(callback)
+    (0x802DB0E0, 0x38600009, 0x48000001 | ((SHOP_HEADER_CAVE - 0x802DB0E0) & 0x03FFFFFC)),  # li r3, 9 -> bl header
+    (0x802DB0F0, 0x3C60802E, _lis(3, 0x8000)),                     # lis r3, high(A routine)
+    (0x802DB100, 0x3BC3B010, _addi(30, 3, _lo(SHOP_CALLBACK))),    # addi r30, r3, low(A routine)
     (0x802DB0F4, 0x3FA00003, _shop_flag_words(SHOP_ROW_FLAGS)[0]), # row flags
     (0x802DB12C, 0x38BD2200, _shop_flag_words(SHOP_ROW_FLAGS)[1]),
-    (0x802DB140, 0x2C1B0014, 0x2C1B0000 | SHOP_ROWS),              # cmpwi r27, 20 -> 15 rows
+    (0x802DB130, 0x38E00000, _addi(7, 30, SHOP_DRAW - SHOP_CALLBACK)),   # li r7, 0 -> the draw routine
+    (0x802DB140, 0x2C1B0014, _cmpwi(27, SHOP_ROWS)),               # cmpwi r27, 20 -> 15 rows
     (0x802DF064, 0x38600403, _shop_load_text(SHOP_EXTRAS_TITLE)[0]),   # li r3, 1027 (Extras title)
     (0x802DF068, 0x4BD27155, _shop_load_text(SHOP_EXTRAS_TITLE)[1]),
     (0x802DF0B0, 0x38600408, _shop_load_text(SHOP_MENU_ROW)[0]),       # li r3, 1032 (View Movies)
@@ -1447,18 +1854,12 @@ assert (SHOP_WIDE_CONSTANT - 0x8061B5E0) & 0xFFFF == 0xEDC8          # r2 = 0x80
 def _shop_wrapper(at: int, builder: int, builder_end: int, count: bool) -> tuple[int, ...]:
     code = []
     if count:
-        code += [0x3D808000,                                    # lis   r12, 0x8000
-                 0x816C0000 | SHOP_OPENED & 0xFFFF,             # lwz   r11, OPENED(r12)
-                 0x396B0001,                                    # addi  r11, r11, 1
-                 0x916C0000 | SHOP_OPENED & 0xFFFF]             # stw   r11, OPENED(r12)
+        code += [_lis(12, 0x8000), _lwz(11, _lo(SHOP_OPENED), 12), _addi(11, 11, 1), _stw(11, _lo(SHOP_OPENED), 12)]
     lines = (builder_end - (builder & ~31) + 31) // 32
-    code += [0x3D800000 | builder >> 16,                        # lis   r12, builder@h
+    code += [_lis(12, builder >> 16),
              0x618C0000 | builder & 0xFFE0,                     # ori   r12, r12, builder@l (cache line)
-             0x39600000 | lines,                                # li    r11, lines
-             0x7D6903A6,                                        # mtctr r11
-             0x7C0067AC,                                        # loop: icbi 0, r12
-             0x398C0020,                                        # addi  r12, r12, 0x20
-             0x4200FFF8,                                        # bdnz  loop
+             _li(11, lines), 0x7D6903A6,                        # mtctr r11
+             0x7C0067AC, _addi(12, 12, 0x20), 0x4200FFF8,       # icbi 0, r12 / addi / bdnz
              0x4C00012C]                                        # isync
     code.append(0x48000000 | (builder - (at + 4 * len(code))) & 0x03FFFFFC)   # b the builder (r3 kept)
     return tuple(code)
@@ -1468,30 +1869,166 @@ SHOP_MOVIE_WRAPPER_CODE = _shop_wrapper(SHOP_MOVIE_WRAPPER, SHOP_MOVIE_BUILDER, 
 SHOP_EXTRAS_WRAPPER_CODE = _shop_wrapper(SHOP_EXTRAS_WRAPPER, SHOP_EXTRAS_BUILDER, SHOP_EXTRAS_END, False)
 SHOP_MAIN_WRAPPER_CODE = _shop_wrapper(SHOP_MAIN_WRAPPER, SHOP_MAIN_BUILDER, SHOP_MAIN_END, False)
 SHOP_CALLBACK_CODE = (
-    0x3C808000,                                                 # lis   r4, 0x8000
-    0x80040000 | SHOP_PICK & 0xFFFF,                            # lwz   r0, PICK(r4)
-    0x2C000000,                                                 # cmpwi r0, 0
+    _lis(4, 0x8000), _lwz(0, _lo(SHOP_PICK), 4), _cmpwi(0, 0),
     0x4C820020,                                                 # bnelr             (one waiting already)
-    0x80030188,                                                 # lwz   r0, 0x188(r3)   the row chosen
+    _lwz(0, 0x188, 3),                                          # the row chosen
     0x30000001,                                                 # addic r0, r0, 1        row + 1
-    0x90040000 | SHOP_PICK & 0xFFFF,                            # stw   r0, PICK(r4)
-    0x4E800020,                                                 # blr
+    _stw(0, _lo(SHOP_PICK), 4), _BLR,
 )
+
+# In place of "li r3, 9" just before the list starts (bl 0x8003E2A8): add the header row, then
+# r3 = rows shown and f1 = the value the game had loaded (r2 - 0x16D8).
+SHOP_HEADER_CODE = _assemble(SHOP_HEADER_CAVE, [
+    0x9421FFF0, _MFLR, _stw(0, 0x14, 1),
+    _lis(3, 0x8000), _addi(3, 3, _lo(shop_text_address(SHOP_HEADER))),
+    _li(4, -1),
+    _lis(12, 0x8000), _lwz(5, _lo(SHOP_SETTING["header_flags"]), 12),
+    _li(6, 0),
+    _lis(7, 0x8000), _addi(7, 7, _lo(SHOP_DRAW)),
+    _lfs(1, -0x16D8, 2),
+    ("bl", _ADD_ROW),
+    _lis(12, 0x8000), _lwz(3, _lo(SHOP_SETTING["shown"]), 12),
+    _lfs(1, -0x16D8, 2),
+    _lwz(0, 0x14, 1), _MTLR, _addi(1, 1, 0x10), _BLR,
+])
+
+# The draw routine: (r3 screen, r4 element, r5 rect: x1, y1, x2, y2 floats), called before the
+# element's text is drawn. Slot = the element's index + 1 (the header's index is -1).
+# r27 = 0x80000000, r28 = slot, r29 = screen, r30 = element, r31 = rect.
+_S = SHOP_SETTING
+SHOP_DRAW_CODE = _assemble(SHOP_DRAW, [
+    0x9421FFA0, _MFLR, _stw(0, 0x64, 1), _stmw(27, 0x4C, 1),
+    _mr(29, 3), _mr(30, 4), _mr(31, 5),
+    _lwz(28, 0x14, 30), _addi(28, 28, 1),
+    _cmplwi(28, 16), ("bge", "done"),
+    _lis(27, 0x8000),
+    # colour table: remember the game's (whenever the row isn't on one of ours), then use ours
+    _lwz(0, 0x90, 30), _lis(12, SHOP_TABLES >> 16), _addi(12, 12, _lo(SHOP_TABLES)),
+    _cmplw(0, 12), ("blt", "game"),
+    _addi(12, 12, 16 * SHOP_TABLE_SIZE), _cmplw(0, 12), ("blt", "ours"),
+    "game", _stw(0, _lo(SHOP_ORIG_TABLE), 27),
+    "ours",
+    _lwz(0, _lo(SHOP_READY), 27), _cmpwi(0, 0), ("beq", "right"),
+    _mulli(3, 28, SHOP_TABLE_SIZE), _addi(3, 3, _lo(SHOP_TABLES)), _add(3, 3, 27), _stw(3, 0x90, 30),
+    "right",
+    # the right-hand text: SHOP_RIGHT_TEXTS + 20 * slot
+    _mulli(3, 28, SHOP_RIGHT_SIZE), _add(3, 3, 27), _addi(3, 3, _lo(SHOP_RIGHT_TEXTS)),
+    _lbz(0, 0, 3), _cmpwi(0, 0), ("beq", "line"),
+    _stw(3, 0x08, 1),
+    _lwz(3, 0x1C, 30), ("bl", _SET_FONT),
+    _li(3, 1), ("bl", _TEXT_MODE), _li(3, 0), ("bl", _TEXT_MODE_B),
+    _lwz(3, 0x08, 1), ("bl", _TEXT_WIDTH), _stfs(1, 0x0C, 1),
+    _slwi(3, 28, 2), _add(3, 3, 27), _lwz(3, _lo(SHOP_RIGHT_COLOURS), 3),
+    _lfs(1, 0xF0, 29), ("bl", _FADE_COLOUR),                       # faded with the menu
+    _mr(4, 3),
+    _lfs(3, 8, 31), _lfs(4, _lo(_S["margin"]), 27), _fsubs(3, 3, 4),
+    _lfs(4, 0x0C, 1), _fsubs(1, 3, 4),                              # x = x2 - margin - width
+    _lfs(2, 0x40, 30), _lfs(3, -0x5EDC, 13), _lfs(4, 4, 31), _fmadds(2, 2, 3, 4),   # y = y1 + +0x40 * sy
+    _lwz(3, 0x08, 1), ("bl", _DRAW_TEXT),
+    "line",
+    # The header's line: a strip that fades in from each end (three 4-colour quads)
+    _cmpwi(28, 0), ("bne", "done"),
+    _lwz(3, _lo(_S["line_colour"]), 27), _cmpwi(3, 0), ("beq", "done"),
+    _lfs(1, 0xF0, 29), ("bl", _FADE_COLOUR), _stw(3, 0x10, 1),
+    _addi(12, 1, 0x10), _lwbrx(0, 12), _stw(0, 0x10, 1),        # solid, byte-reversed
+    0x5400023E,                                                 # rlwinm r0, r0, 0, 8, 31   (alpha 0)
+    _stw(0, 0x14, 1),                                           # clear
+    _lwz(3, _lo(_S["line_mode"]), 27), ("bl", _TEXT_MODE),
+    _lfs(5, _lo(_S["line_inset"]), 27), _lfs(6, _lo(_S["line_fade"]), 27),
+    _lfs(0, 0, 31), _fadds(0, 0, 5), _stfs(0, 0x18, 1),          # x1 + inset
+    _fadds(0, 0, 6), _stfs(0, 0x1C, 1),                         # + fade
+    _lfs(0, 8, 31), _fsubs(0, 0, 5), _stfs(0, 0x24, 1),          # x2 - inset
+    _fsubs(0, 0, 6), _stfs(0, 0x20, 1),                         # - fade
+    _lfs(0, 12, 31), _lfs(1, _lo(_S["line_y"]), 27), _fadds(0, 0, 1), _stfs(0, 0x2C, 1),   # y2
+    _lfs(1, _lo(_S["line_thickness"]), 27), _fsubs(0, 0, 1), _stfs(0, 0x28, 1),           # y1
+    _lfs(1, 0x18, 1), _lfs(2, 0x28, 1), _lfs(3, 0x1C, 1), _lfs(4, 0x2C, 1),
+    _lwz(3, 0x14, 1), _lwz(4, 0x10, 1), _lwz(5, 0x14, 1), _lwz(6, 0x10, 1), ("bl", _QUAD),
+    _lfs(1, 0x1C, 1), _lfs(2, 0x28, 1), _lfs(3, 0x20, 1), _lfs(4, 0x2C, 1),
+    _lwz(3, 0x10, 1), _lwz(4, 0x10, 1), _lwz(5, 0x10, 1), _lwz(6, 0x10, 1), ("bl", _QUAD),
+    _lfs(1, 0x20, 1), _lfs(2, 0x28, 1), _lfs(3, 0x24, 1), _lfs(4, 0x2C, 1),
+    _lwz(3, 0x10, 1), _lwz(4, 0x14, 1), _lwz(5, 0x10, 1), _lwz(6, 0x14, 1), ("bl", _QUAD),
+    "done",
+    _lmw(27, 0x4C, 1), _lwz(0, 0x64, 1), _MTLR, _addi(1, 1, 0x60), _BLR,
+])
 SHOP_CODE = ((SHOP_MOVIE_WRAPPER, SHOP_MOVIE_WRAPPER_CODE), (SHOP_EXTRAS_WRAPPER, SHOP_EXTRAS_WRAPPER_CODE),
-             (SHOP_MAIN_WRAPPER, SHOP_MAIN_WRAPPER_CODE), (SHOP_CALLBACK, SHOP_CALLBACK_CODE))
+             (SHOP_MAIN_WRAPPER, SHOP_MAIN_WRAPPER_CODE), (SHOP_CALLBACK, SHOP_CALLBACK_CODE),
+             (SHOP_HEADER_CAVE, SHOP_HEADER_CODE), (SHOP_DRAW, SHOP_DRAW_CODE))
 SHOP_SCREENS = ((SHOP_MOVIE_RECORD, SHOP_MOVIE_BUILDER, SHOP_MOVIE_WRAPPER),
                 (SHOP_EXTRAS_RECORD, SHOP_EXTRAS_BUILDER, SHOP_EXTRAS_WRAPPER),
                 (SHOP_MAIN_RECORD, SHOP_MAIN_BUILDER, SHOP_MAIN_WRAPPER))
-assert SHOP_MOVIE_WRAPPER + 4 * len(SHOP_MOVIE_WRAPPER_CODE) <= SHOP_EXTRAS_WRAPPER
-assert SHOP_EXTRAS_WRAPPER + 4 * len(SHOP_EXTRAS_WRAPPER_CODE) <= SHOP_MAIN_WRAPPER
-assert SHOP_MAIN_WRAPPER + 4 * len(SHOP_MAIN_WRAPPER_CODE) <= SHOP_CALLBACK
-assert SHOP_CALLBACK + 4 * len(SHOP_CALLBACK_CODE) <= SHOP_PICK
+for (_at, _code), (_next, _c) in zip(SHOP_CODE, SHOP_CODE[1:] + ((SHOP_PICK, ()),)):
+    assert _at + 4 * len(_code) <= _next, hex(_at)
 for _address, _game, _ours in SHOP_CODE_CHANGES:
     assert any(builder <= _address < end for _r, builder, end in (
         (0, SHOP_MOVIE_BUILDER, SHOP_MOVIE_END), (0, SHOP_EXTRAS_BUILDER, SHOP_EXTRAS_END),
         (0, SHOP_MAIN_BUILDER, SHOP_MAIN_END)))
+# Every call lands on a game function
+for _at, _code in SHOP_CODE:
+    for _k, _w in enumerate(_code):
+        if _w >> 26 == 18 and _w & 1:
+            _t = (_at + 4 * _k + ((_w & 0x03FFFFFC) ^ 0x02000000) - 0x02000000) & 0xFFFFFFFF
+            assert _t in (_ADD_ROW, _SET_FONT, _TEXT_MODE, _TEXT_MODE_B, _TEXT_WIDTH, _DRAW_TEXT, _FADE_COLOUR,
+                          _QUAD), hex(_t)
+
+# Bag Carrier Can Shoot: Capture The Bag (mode 1) and BagTag (mode 2) matches stop the bag carrier
+# using a weapon when bit 0x1000 of the match's rule flags is set (0x801AAA10 checks it live);
+# Arcade League missions set it, and Arcade custom games set it when "Bag carrier can shoot" is
+# off. The client clears it in those modes (see the bag carrier notes).
+MATCH_RULE_FLAGS = GAME_MODE_FLAGS               # setup + 0x50
+MATCH_GAME_MODE = SETUP_GAME_MODE                # setup + 0x4D
+BAG_MODES = (1, 2)
+BAG_CARRIER_CANT_SHOOT = 0x1000
 
 PROFILE_IN_USE = 0x80501608                      # 0 = no profile loaded
+
+# ---- Preferences (the "Preferences" options: set once, then left to the player) ----
+# Player 1's profile (at PROFILE_IN_USE) keeps its preferences from +4; a new profile gets its
+# defaults from 0x80034248. The game sets up a default profile at boot and loads the memory card's
+# over it later, so the client waits for a level to be played. The Control Preferences menu works
+# on a copy 0x1930C further on (zero outside the menu) and copies it back when accepted.
+PREFERENCES_SET_UP = PROFILE_IN_USE + 0x4        # halfword: 1 once the defaults are filled in
+PREFERENCES_FLAGS = PROFILE_IN_USE + 0x7         # byte of the bits below
+PREFERENCES_WEAPON_CHANGE = PROFILE_IN_USE + 0x6F   # byte (low byte of a word)
+PREFERENCES_CROSSHAIR = PROFILE_IN_USE + 0x7B    # byte (low byte of a word)
+PREFERENCES_TURN_SPEED = PROFILE_IN_USE + 0x7C   # float
+PREFERENCES_COPY_OFFSET = 0x1930C
+PREF_INVERSE_LOOK = 0x01
+PREF_AIM_TOGGLE = 0x02                           # Aim Mode: Toggle (clear: Hold)
+PREF_CROUCH_TOGGLE = 0x04                        # Crouch: Toggle (clear: Hold)
+PREF_AUTO_LOOKAHEAD = 0x08
+PREF_RUMBLE_MODES = (0x00, 0x50, 0x30, 0x70)     # Off, Fire, Hit, Fire & Hit
+PREF_AUTO_AIM = 0x80
+# Turn Speed as the menu shows it: 5 is 0.5, each step 0.05.
+TURN_SPEED_MIN, TURN_SPEED_MAX = 1, 10
+
+
+def turn_speed_value(speed: int) -> float:
+    return 0.25 + 0.05 * speed
+
+
+# A new profile's: flags 0xFD, Weapon Change 4 (If New and Best), Crosshair 2 (On and Fixed),
+# Turn Speed 0.5.
+PREFERENCE_DEFAULTS = {"crosshair": 2, "inverse_look": 1, "auto_aim": 1, "auto_lookahead": 1,
+                       "aim_mode": 1, "crouch": 0, "weapon_change": 4, "rumble": 3, "turn_speed": 5}
+
+
+def preference_flags(prefs: dict[str, int]) -> int:
+    """The flags byte for these choices (aim mode / crouch: 0 Toggle, 1 Hold; rumble: 0 Off,
+    1 Fire, 2 Hit, 3 Fire & Hit)."""
+    flags = PREF_RUMBLE_MODES[prefs["rumble"]]
+    for key, bit in (("inverse_look", PREF_INVERSE_LOOK), ("auto_lookahead", PREF_AUTO_LOOKAHEAD),
+                     ("auto_aim", PREF_AUTO_AIM)):
+        if prefs[key]:
+            flags |= bit
+    if prefs["aim_mode"] == 0:
+        flags |= PREF_AIM_TOGGLE
+    if prefs["crouch"] == 0:
+        flags |= PREF_CROUCH_TOGGLE
+    return flags
+
+
+assert preference_flags(PREFERENCE_DEFAULTS) == 0xFD
+assert turn_speed_value(PREFERENCE_DEFAULTS["turn_speed"]) == 0.5
 # Live kills: the match statistics, *(r13 - 0x5008), 0x90C bytes per player, numbers as floats;
 # stat 0 (+0x0) of player 1 is the kills this match (found with tools/tsfp_kill_finder.py in an
 # Arcade League mission and in Story). 0 while no match is set up; back to 0 for every match.
