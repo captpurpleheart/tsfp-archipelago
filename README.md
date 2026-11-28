@@ -30,8 +30,9 @@ https://discord.gg/M9cbCqc8sF
   Challenges Score Multiplier), Progressive Damage Resistances, Progressive Shop Restocks, Trophy
   items for shop points, and weapon buffs filling the leftover locations.
 * **Locations:** Bronze/Silver/Gold/Platinum trophies on every mission, story level completions per
-  difficulty, story objectives, optional group/league/all-Challenges milestones, and the optional
-  Archipelago Shop.
+  difficulty, story objectives, optional Charactersanity (a kill of each of the 91 characters that
+  are enemies in Arcade League missions), optional group/league/all-Challenges milestones, and the
+  optional Archipelago Shop.
 * **Goals:** complete 1924 Future Perfect (optionally needing a number of story levels and trophies
   first), or a Trophy Hunt: a chosen grade of trophy on every Arcade League mission, every Challenge,
   or all 48.
@@ -47,6 +48,8 @@ https://discord.gg/M9cbCqc8sF
   weapon buffs, score multipliers and starting armour you have.
 * **Award screen:** after a mission, the "New Feature Unlocked" screen also lists the story levels,
   missions, challenges, bonus items and other players' items you found or received.
+* **Quality of life (optional):** weapons start with full reserve ammo, the bag carrier can shoot in
+  Capture The Bag and BagTag, and the in-game control preferences can be set from the YAML.
 * **Streamer Mode:** replaces the licensed Disco and credits song with another track from the game.
 * **Universal Tracker** is supported when installed (optional).
 

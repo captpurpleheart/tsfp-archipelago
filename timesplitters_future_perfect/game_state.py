@@ -6,6 +6,7 @@ write_word(address, value). In the real client that is the dolphin_memory_engine
 Keeping Dolphin out of this file means the logic can be tested without Dolphin running.
 """
 import struct
+from typing import NamedTuple
 
 from . import game_data
 
@@ -906,36 +907,151 @@ class KillCounter:
         return new
 
 
+def _pointer_ok(value: int, size: int = 0x100) -> bool:
+    return 0x80000000 <= value < 0x81800000 - size
+
+
+class KillTracker:
+    """Charactersanity: which characters player 1 kills on an enemy team in Arcade League missions,
+    from player 1's per-player kill counts in the match statistics."""
+
+    def __init__(self) -> None:
+        self.stats: int | None = None          # the match statistics last looked at
+        self.counts: list[float] = []
+
+    def _player_state(self, mem, number: int, first: int) -> int | None:
+        """Player `number`'s character state: `number` states after player 1's, else found nearby."""
+        guesses = [first + number * game_data.STATE_STRIDE]
+        guesses += [first + k * game_data.STATE_STRIDE for k in range(-4, 40) if k != number]
+        for state in guesses:
+            if not _pointer_ok(state):
+                continue
+            if _read_word(mem, state + game_data.STATE_PLAYER_NUMBER) != number:
+                continue
+            character = _read_word(mem, state)
+            if _pointer_ok(character) and _read_word(mem, character + 0x7C) == state:
+                return state
+        return None
+
+    def poll(self, mem) -> set[int]:
+        """Character list numbers of the enemies killed by player 1 since the last call."""
+        playing = current_mission(mem)
+        stats = _read_word(mem, game_data.MATCH_STATS_POINTER)
+        if (not playing or playing[0] != "mission" or playing[1].prefix not in ("AL", "HL", "EL")
+                or _read_word(mem, game_data.GAME_STATE) != game_data.GAME_STATE_PLAYING
+                or not _pointer_ok(stats, game_data.MATCH_STATS_SIZE)):
+            self.stats, self.counts = None, []
+            return set()
+        data = mem.read_bytes(stats + game_data.MATCH_KILLS_OF,
+                              game_data.MATCH_KILLS_OF_STRIDE * game_data.MATCH_PLAYER_COUNT)
+        counts = [struct.unpack(">f", data[k * game_data.MATCH_KILLS_OF_STRIDE:][:4])[0]
+                  for k in range(game_data.MATCH_PLAYER_COUNT)]
+        if any(not (c == c and 0 <= c < 100_000) for c in counts):
+            return set()
+        if stats != self.stats or len(self.counts) != len(counts) or any(
+                new < old for new, old in zip(counts, self.counts)):
+            self.stats, self.counts = stats, counts          # a match first seen: count from now on
+            return set()
+        killed = [k for k in range(1, len(counts)) if counts[k] > self.counts[k]]
+        self.counts = counts
+        if not killed:
+            return set()
+        first = _read_word(mem, game_data.PLAYER_STATE_POINTER)
+        if not _pointer_ok(first):
+            return set()
+        my_team = _read_word(mem, first + game_data.STATE_TEAM)
+        found = set()
+        for number in killed:
+            state = self._player_state(mem, number, first)
+            if state is None or _read_word(mem, state + game_data.STATE_TEAM) == my_team:
+                continue                                     # not found, or a teammate
+            entry = game_data.NAME_OFFSET_ENTRIES.get(_read_word(mem, state + game_data.STATE_NAME)
+                                                      - game_data.KILL_TEXT_BASE)
+            if entry is not None:
+                found.add(entry)
+        return found
+
+
+class FullReserveAmmo:
+    """Weapons Start with Full Reserve Ammo: when a round starts, and whenever player 1's reserve of
+    an ammo type goes up (picking up a weapon), that reserve is filled to the most you can carry."""
+
+    def __init__(self) -> None:
+        self.state: int | None = None
+        self.last: list[int] = []
+
+    def poll(self, mem) -> int:
+        """Ammo types filled this time."""
+        state = _read_word(mem, game_data.PLAYER_STATE_POINTER)
+        playing = _read_word(mem, game_data.GAME_STATE) == game_data.GAME_STATE_PLAYING
+        if not playing or not _pointer_ok(state, 0x1000):
+            self.state, self.last = None, []
+            return 0
+        character = _read_word(mem, state)
+        if not _pointer_ok(character) or _read_word(mem, character + 0x7C) != state:
+            return 0
+        address = state + game_data.RESERVE_AMMO_OFFSET
+        now = list(struct.unpack(f">{game_data.AMMO_TYPE_COUNT}H",
+                                 mem.read_bytes(address, 2 * game_data.AMMO_TYPE_COUNT)))
+        tables = mem.read_bytes(game_data.AMMO_TABLE, game_data.AMMO_RECORD_SIZE * game_data.AMMO_TYPE_COUNT)
+        most = [struct.unpack(">I", tables[k * game_data.AMMO_RECORD_SIZE:][:4])[0]
+                for k in range(game_data.AMMO_TYPE_COUNT)]
+        new_round = state != self.state or len(self.last) != len(now)
+        filled = 0
+        for kind, value in enumerate(now):
+            if not 0 < most[kind] <= 0xFFFF or value > 2 * most[kind]:
+                continue                                        # not a real ammo type, or garbage
+            gained = value > 0 if new_round else value > self.last[kind]
+            if gained and value < most[kind]:
+                mem.write_bytes(address + 2 * kind, most[kind].to_bytes(2, "big"))
+                now[kind] = most[kind]
+                filled += 1
+        self.state, self.last = state, now
+        return filled
+
+
 def _shop_text(text: str, size: int) -> bytes:
-    """Plain ASCII that fits; a text ending in " - N Points" keeps that ending, the name is cut."""
-    clean = "".join(c if " " <= c <= "~" or c == "\n" else "?" for c in text)
+    """Plain ASCII that fits; a long text is cut with "..."."""
+    clean = "".join(c if " " <= c <= "~" else "?" for c in text)
     if len(clean) > size - 1:
-        cut = clean.rfind(" - ")
-        tail = clean[cut:] if cut > 0 and clean.endswith(" Points") else ""
-        clean = clean[:size - 1 - len(tail) - 3].rstrip() + "..." + tail
+        clean = clean[:size - 4].rstrip() + "..."
     return clean.encode("ascii") + b"\0"
+
+
+class ShopRow(NamedTuple):
+    name: str
+    name_colour: int          # RGB, the game's 00-7F scale
+    price: str
+    price_colour: int
+
+
+def _colour_word(rgb: int) -> int:
+    return (rgb & 0xFFFFFF) << 8 | game_data.SHOP_ALPHA
 
 
 class ShopMenu:
     """
-    Extras > View Movies as the shop (see game_data). The client says what the title and each row
+    Extras > View Movies as the shop (see game_data). The client says what the header and each row
     should show (update()); this keeps the game's memory in step and reports the rows A was
-    pressed on. The game reads a row's text as it draws it, so a row changes as soon as its text
-    is written.
+    pressed on. The game reads texts and colours as it draws, so a change shows at once.
     """
 
     def __init__(self) -> None:
         self.installed = False
         self.opened: int | None = None
-        self.written: dict[int, bytes] = {}
+        self.written: dict[int, bytes] = {}            # address: what we last wrote there
         self.ids: bytes = b""             # the movie table's text IDs as we want them
+        self.table_from: int = 0          # the game's colour table our tables were built from
+        self.table_colours: list[int | None] = [None] * 16
         self.just_opened = False          # the shop was opened since the last update()
 
-    def _write_text(self, mem, n: int, text: str) -> None:
-        data = _shop_text(text, game_data.shop_text_size(n))
-        if self.written.get(n) != data:
-            mem.write_bytes(game_data.shop_text_address(n), data)
-            self.written[n] = data
+    def _write(self, mem, address: int, data: bytes) -> None:
+        if self.written.get(address) != data:
+            mem.write_bytes(address, data)
+            self.written[address] = data
+
+    def _write_word(self, mem, address: int, value: int) -> None:
+        self._write(mem, address, (value & 0xFFFFFFFF).to_bytes(4, "big"))
 
     @staticmethod
     def _ours(mem) -> bool:
@@ -972,20 +1088,30 @@ class ShopMenu:
             for (record, builder, wrapper), now in zip(game_data.SHOP_SCREENS, records):
                 if now == wrapper:                     # never start code that isn't there
                     mem.write_word(record, builder)
-            if any(mem.read_bytes(game_data.SHOP_MOVIE_WRAPPER,
-                                  game_data.SHOP_AREA_END - game_data.SHOP_MOVIE_WRAPPER)):
+            if (any(mem.read_bytes(game_data.SHOP_MOVIE_WRAPPER, game_data.SHOP_AREA_END - game_data.SHOP_MOVIE_WRAPPER))
+                    or any(mem.read_bytes(game_data.SHOP_AREA2, game_data.SHOP_AREA2_END - game_data.SHOP_AREA2))):
                 return "busy"
         self.__init__()                                # a fresh start (e.g. the game was restarted)
+        mem.write_bytes(game_data.SHOP_PICK, bytes(16))            # PICK, OPENED, ORIG_TABLE, READY
+        S = game_data.SHOP_SETTING
+        for name, value in (("shown", game_data.SHOP_ROWS_SHOWN), ("header_flags", game_data.SHOP_HEADER_FLAGS),
+                            ("line_colour", _colour_word(game_data.SHOP_LINE_COLOUR)), ("line_mode", 1)):
+            mem.write_word(S[name], value)
+        for name, value in (("margin", game_data.SHOP_MARGIN), ("line_inset", 0.0),
+                            ("line_thickness", game_data.SHOP_LINE_THICKNESS), ("line_y", 0.0),
+                            ("line_fade", game_data.SHOP_LINE_FADE)):
+            mem.write_bytes(S[name], struct.pack(">f", value))
+        for k in range(game_data.SHOP_ROWS):
+            self._write(mem, game_data.SHOP_NAMES + game_data.SHOP_NAME_SIZE * k, b"\0")
+            mem.write_word(game_data.SHOP_SLOTS + 4 * k, game_data.SHOP_NAMES + game_data.SHOP_NAME_SIZE * k)
+        for k in range(16):
+            self._write(mem, game_data.SHOP_RIGHT_TEXTS + game_data.SHOP_RIGHT_SIZE * k, b"\0")
+        self._write(mem, game_data.shop_text_address(game_data.SHOP_HEADER), b"\0")
+        for n, text in game_data.SHOP_NAMES_TEXT.items():
+            self._write(mem, game_data.shop_text_address(n), _shop_text(text, game_data.SHOP_TEXT_SIZE))
         for at, code in game_data.SHOP_CODE:
             for k, value in enumerate(code):
                 mem.write_word(at + 4 * k, value)
-        mem.write_word(game_data.SHOP_PICK, 0)
-        for k in range(game_data.SHOP_ROWS):
-            self._write_text(mem, k, "")
-            mem.write_word(game_data.SHOP_SLOTS + 4 * k, game_data.shop_text_address(k))
-        self._write_text(mem, game_data.SHOP_TITLE, "Archipelago Shop")
-        for n, text in game_data.SHOP_NAMES.items():
-            self._write_text(mem, n, text)
         for address, _game, value in game_data.SHOP_CODE_CHANGES:
             mem.write_word(address, value)
         self.ids = b"".join(game_data.award_text_id(table, game_data.SHOP_SLOTS + 4 * k).to_bytes(4, "big")
@@ -997,8 +1123,30 @@ class ShopMenu:
         self.installed = True
         return "installed"
 
-    def update(self, mem, title: str, rows: list[str]) -> list[int]:
-        """Show the title and the rows' texts; returns the rows A was pressed on since the last call."""
+    def _colour_tables(self, mem, colours: list[int]) -> None:
+        """Each slot's colour table: the game's own, with the kind states' first colour replaced.
+        Built once the draw routine has seen the game's table (the shop has been opened)."""
+        original = _read_word(mem, game_data.SHOP_ORIG_TABLE)
+        if not 0x80000000 <= original < 0x81800000:
+            return
+        if original != self.table_from:
+            self.table_from = original
+            self.game_table = mem.read_bytes(original, game_data.SHOP_TABLE_SIZE)
+            self.table_colours = [None] * 16
+        for slot, rgb in enumerate(colours):
+            if self.table_colours[slot] == rgb:
+                continue
+            table = bytearray(self.game_table)
+            for state in game_data.SHOP_KIND_STATES:
+                first = int.from_bytes(table[8 * state:8 * state + 4], "big")
+                table[8 * state:8 * state + 4] = ((rgb & 0xFFFFFF) << 8 | first & 0xFF).to_bytes(4, "big")
+            mem.write_bytes(game_data.SHOP_TABLES + game_data.SHOP_TABLE_SIZE * slot, bytes(table))
+            self.table_colours[slot] = rgb
+        if _read_word(mem, game_data.SHOP_READY) != 1:
+            mem.write_word(game_data.SHOP_READY, 1)
+
+    def update(self, mem, header: str, points: str, points_colour: int, rows: list[ShopRow]) -> list[int]:
+        """Show the header and the rows; returns the rows A was pressed on since the last call."""
         if not self.installed:
             return []
         opened = _read_word(mem, game_data.SHOP_OPENED)
@@ -1010,9 +1158,16 @@ class ShopMenu:
             mem.write_word(game_data.SHOP_PICK, 0)
             if 1 <= picked <= game_data.SHOP_ROWS:
                 picks.append(picked - 1)
-        self._write_text(mem, game_data.SHOP_TITLE, title)
-        for k, text in enumerate(rows[:game_data.SHOP_ROWS]):
-            self._write_text(mem, k, text)
+        self._write(mem, game_data.shop_text_address(game_data.SHOP_HEADER), _shop_text(header, game_data.SHOP_TEXT_SIZE))
+        rights = [(points, points_colour)] + [(row.price, row.price_colour) for row in rows[:game_data.SHOP_ROWS]]
+        for slot, (text, rgb) in enumerate(rights):
+            self._write(mem, game_data.SHOP_RIGHT_TEXTS + game_data.SHOP_RIGHT_SIZE * slot,
+                        _shop_text(text, game_data.SHOP_RIGHT_SIZE))
+            self._write_word(mem, game_data.SHOP_RIGHT_COLOURS + 4 * slot, _colour_word(rgb))
+        for k, row in enumerate(rows[:game_data.SHOP_ROWS]):
+            self._write(mem, game_data.SHOP_NAMES + game_data.SHOP_NAME_SIZE * k,
+                        _shop_text(row.name, game_data.SHOP_NAME_SIZE))
+        self._colour_tables(mem, [game_data.SHOP_HEADER_COLOUR] + [row.name_colour for row in rows[:game_data.SHOP_ROWS]])
         return picks
 
 
@@ -1025,4 +1180,39 @@ def hide_from_award_screen(mem, item_id: int) -> bool:
     for _condition, snapshot in pairs:
         if _read_word(mem, snapshot) != 1:
             mem.write_word(snapshot, 1)
+    return True
+
+
+def apply_preferences(mem, prefs: dict[str, int]) -> bool:
+    """Write the chosen preferences into player 1's profile (and the Control Preferences menu's copy
+    of it, where the copy holds the same values). Only once a level is being played: the game sets
+    up a default profile at boot, before the memory card's is loaded over it. False until then."""
+    if _read_word(mem, game_data.GAME_STATE) != game_data.GAME_STATE_PLAYING:
+        return False
+    if not _read_word(mem, game_data.PROFILE_IN_USE):
+        return False
+    if struct.unpack(">H", mem.read_bytes(game_data.PREFERENCES_SET_UP, 2))[0] != 1:
+        return False
+    speed = struct.pack(">f", game_data.turn_speed_value(prefs["turn_speed"]))
+    values = ((game_data.PREFERENCES_FLAGS, bytes([game_data.preference_flags(prefs)])),
+              (game_data.PREFERENCES_WEAPON_CHANGE, bytes([prefs["weapon_change"]])),
+              (game_data.PREFERENCES_CROSSHAIR, bytes([prefs["crosshair"]])),
+              (game_data.PREFERENCES_TURN_SPEED, speed))
+    for address, value in values:
+        old = mem.read_bytes(address, len(value))
+        copy = address + game_data.PREFERENCES_COPY_OFFSET
+        if mem.read_bytes(copy, len(value)) == old:
+            mem.write_bytes(copy, value)
+        mem.write_bytes(address, value)
+    return True
+
+
+def enforce_bag_carrier_can_shoot(mem) -> bool:
+    """In Capture The Bag and BagTag, let the bag carrier shoot. True when it changed something."""
+    if mem.read_byte(game_data.MATCH_GAME_MODE) not in game_data.BAG_MODES:
+        return False
+    flags = _read_word(mem, game_data.MATCH_RULE_FLAGS)
+    if not flags & game_data.BAG_CARRIER_CANT_SHOOT:
+        return False
+    mem.write_word(game_data.MATCH_RULE_FLAGS, flags & ~game_data.BAG_CARRIER_CANT_SHOOT)
     return True

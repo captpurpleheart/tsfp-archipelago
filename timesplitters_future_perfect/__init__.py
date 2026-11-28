@@ -1,7 +1,8 @@
 """
 Archipelago world for TimeSplitters: Future Perfect.
 Locations: trophies on all 48 Arcade League missions and Challenges, story level completions
-per difficulty, story objectives and group/league milestones. Items: missions, story levels, characters, cheats
+per difficulty, story objectives, group/league milestones and (optionally) Arcade League kills of
+each character (Charactersanity). Items: missions, story levels, characters, cheats
 and arcade weapons.
 """
 from dataclasses import dataclass
@@ -175,7 +176,7 @@ class ExcludePlatinumTrophies(OptionSet):
 
 
 class EasierAstroJocks(Toggle):
-    """Easier trophy times for Astro Jocks: Platinum 2:15 (normally 2:00), Gold 2:30 (2:15),
+    """Easier trophy times for Astro Jocks: Platinum 2:30 (normally 2:00), Gold 2:45 (2:15),
     Silver 3:00 (2:30)."""
     display_name = "Easier Astro Jocks"
 
@@ -196,6 +197,93 @@ class QuickerElectroChimpDiscomatic(Toggle):
     """Shorter trophy times for Electro Chimp Discomatic: Platinum 4:00 (normally 6:00), Gold 3:00
     (4:30), Silver 2:00 (4:00), Bronze 1:00 (3:00)."""
     display_name = "Quicker Electro Chimp Discomatic"
+
+
+class BagCarrierCanShoot(DefaultOnToggle):
+    """
+    In Capture The Bag and BagTag missions, the player carrying the bag can still shoot (as in
+    TimeSplitters 2), instead of only being able to run. This also applies to the bots carrying a
+    bag. Without it, a mission like Old Blaggers can end in a stalemate when both bags are being
+    carried.
+    """
+    display_name = "Bag Carrier Can Shoot"
+
+
+class Crosshair(Choice):
+    """
+    Preferences: the crosshair. Set in the game for you the first time the client connects to this
+    slot with a profile loaded; change it in the game's Control Preferences whenever you like after that.
+    """
+    display_name = "Crosshair"
+    option_off = 0
+    option_on_and_moving = 1
+    option_on_and_fixed = 2
+    default = game_data.PREFERENCE_DEFAULTS["crosshair"]
+
+
+class InverseLook(DefaultOnToggle):
+    """Preferences: Inverse Look (on, the game's default: pushing up looks down). Set once by the client."""
+    display_name = "Inverse Look"
+
+
+class AutoAim(DefaultOnToggle):
+    """Preferences: Auto Aim. Set once by the client."""
+    display_name = "Auto Aim"
+
+
+class AutoLookahead(DefaultOnToggle):
+    """Preferences: Auto Lookahead. Set once by the client."""
+    display_name = "Auto Lookahead"
+
+
+class AimMode(Choice):
+    """Preferences: Aim Mode, Toggle or Hold. Set once by the client."""
+    display_name = "Aim Mode"
+    option_toggle = 0
+    option_hold = 1
+    default = game_data.PREFERENCE_DEFAULTS["aim_mode"]
+
+
+class Crouch(Choice):
+    """Preferences: Crouch, Toggle or Hold. Set once by the client."""
+    display_name = "Crouch"
+    option_toggle = 0
+    option_hold = 1
+    default = game_data.PREFERENCE_DEFAULTS["crouch"]
+
+
+class WeaponChange(Choice):
+    """Preferences: when picking up a weapon switches to it. Set once by the client."""
+    display_name = "Weapon Change"
+    option_always = 0
+    option_never = 1
+    option_best = 2
+    option_if_new = 3
+    option_if_new_and_best = 4
+    default = game_data.PREFERENCE_DEFAULTS["weapon_change"]
+
+
+class Rumble(Choice):
+    """Preferences: Rumble, Off or when you Fire, get Hit, or both. Set once by the client."""
+    display_name = "Rumble"
+    option_off = 0
+    option_fire = 1
+    option_hit = 2
+    option_fire_and_hit = 3
+    default = game_data.PREFERENCE_DEFAULTS["rumble"]
+
+
+class TurnSpeed(Range):
+    """Preferences: Turn Speed, as the game shows it. Set once by the client."""
+    display_name = "Turn Speed"
+    range_start = game_data.TURN_SPEED_MIN
+    range_end = game_data.TURN_SPEED_MAX
+    default = game_data.PREFERENCE_DEFAULTS["turn_speed"]
+
+
+PREFERENCE_OPTIONS = {"crosshair": Crosshair, "inverse_look": InverseLook, "auto_aim": AutoAim,
+                      "auto_lookahead": AutoLookahead, "aim_mode": AimMode, "crouch": Crouch,
+                      "weapon_change": WeaponChange, "rumble": Rumble, "turn_speed": TurnSpeed}
 
 
 class ScoreMultiplier(Choice):
@@ -291,6 +379,15 @@ class StreamerMode(Toggle):
     display_name = "Streamer Mode"
 
 
+class FullReserveAmmo(DefaultOnToggle):
+    """
+    Weapons Start with Full Reserve Ammo: at the start of a round, and whenever you pick up a
+    weapon, its reserve ammo is filled to the most you can carry, so the Reserve Ammo weapon buffs
+    are full from the start.
+    """
+    display_name = "Weapons Start with Full Reserve Ammo"
+
+
 class IncludeDamageResistances(DefaultOnToggle):
     """
     Adds five Progressive Damage Resistance items (Bullet, Explosive, Fire, Plasma, Melee), 6 of
@@ -350,6 +447,16 @@ class ShopHints(Choice):
     default = 2
 
 
+class Charactersanity(Toggle):
+    """
+    Adds a "Kill X" location for each of the 91 characters that are enemies in Arcade League
+    missions, such as "Kill Monkey" and "Kill Mr. Underwood". Only kills in Arcade League missions
+    count (not Story, Challenges or custom Arcade games), and only of enemies: a teammate doesn't
+    count. Each is in logic once a mission where that character is an enemy has been received.
+    """
+    display_name = "Charactersanity"
+
+
 class ArcadeGroupMilestones(DefaultOnToggle):
     """
     Adds a location for each Arcade League group, such as "AL - One Gun Fun - Group Completed" and
@@ -390,6 +497,7 @@ class TsfpOptions(PerGameCommonOptions):
     death_link: TsfpDeathLink
     death_link_amnesty: DeathLinkAmnesty
     streamer_mode: StreamerMode
+    full_reserve_ammo: FullReserveAmmo
     story_levels_required: StoryLevelsRequired
     trophies_required: TrophiesRequired
     trophies_required_grade: TrophiesRequiredGrade
@@ -403,6 +511,7 @@ class TsfpOptions(PerGameCommonOptions):
     easier_rumble_in_the_jungle: EasierRumbleInTheJungle
     easier_cut_out_shoot_out: EasierCutOutShootOut
     quicker_electro_chimp_discomatic: QuickerElectroChimpDiscomatic
+    bag_carrier_can_shoot: BagCarrierCanShoot
     starting_armour: StartingArmour
     score_multiplier: ScoreMultiplier
     early_score_multiplier: EarlyScoreMultiplier
@@ -413,10 +522,20 @@ class TsfpOptions(PerGameCommonOptions):
     include_archipelago_shop: IncludeArchipelagoShop
     shop_locations: ShopLocations
     shop_hints: ShopHints
+    charactersanity: Charactersanity
     arcade_group_milestones: ArcadeGroupMilestones
     challenge_group_milestones: ChallengeGroupMilestones
     league_milestones: LeagueMilestones
     all_challenges_milestone: AllChallengesMilestone
+    crosshair: Crosshair
+    inverse_look: InverseLook
+    auto_aim: AutoAim
+    auto_lookahead: AutoLookahead
+    aim_mode: AimMode
+    crouch: Crouch
+    weapon_change: WeaponChange
+    rumble: Rumble
+    turn_speed: TurnSpeed
 
 
 class TsfpWebWorld(WebWorld):
@@ -432,19 +551,20 @@ class TsfpWebWorld(WebWorld):
     ]
     option_groups = [
         OptionGroup("Game Options", [StartingItem, StartingMissionCount, StoryMode, Goal, TsfpDeathLink,
-                                     DeathLinkAmnesty, StreamerMode]),
+                                     DeathLinkAmnesty, StreamerMode, FullReserveAmmo]),
         OptionGroup("Goal Options - 1924 Future Perfect", [StoryLevelsRequired, TrophiesRequired,
                                                            TrophiesRequiredGrade]),
         OptionGroup("Goal Options - Trophy Hunt", [TrophyHuntSetting, TrophyGrade, ExcludeStoryMode]),
         OptionGroup("Difficulty Settings", [ExcludeHardStory, ExcludeAllPlatinum, ExcludePlatinumTrophies,
                                             EasierAstroJocks, EasierRumbleInTheJungle, EasierCutOutShootOut,
-                                            QuickerElectroChimpDiscomatic]),
+                                            QuickerElectroChimpDiscomatic, BagCarrierCanShoot]),
         OptionGroup("Bonus Items", [StartingArmour, ScoreMultiplier, EarlyScoreMultiplier,
                                     MiscScoreMultiplier, EarlyMiscScoreMultiplier, IncludeWeaponBuffs,
                                     IncludeDamageResistances]),
         OptionGroup("Archipelago Shop", [IncludeArchipelagoShop, ShopLocations, ShopHints]),
-        OptionGroup("Milestone Locations", [ArcadeGroupMilestones, ChallengeGroupMilestones, LeagueMilestones,
+        OptionGroup("Extra Locations", [Charactersanity, ArcadeGroupMilestones, ChallengeGroupMilestones, LeagueMilestones,
                                             AllChallengesMilestone]),
+        OptionGroup("Preferences", list(PREFERENCE_OPTIONS.values())),
     ]
 
 
@@ -475,6 +595,7 @@ class TsfpWorld(World):
     }
     location_name_groups = {
         "Archipelago Shop": {game_data.shop_location_name(k) for k in range(game_data.SHOP_MAX)},
+        "Charactersanity": {game_data.kill_location_name(name) for _e, name, _m in game_data.CHARACTERSANITY},
     }
 
     # Universal Tracker: it can rebuild this world from slot data alone (see interpret_slot_data).
@@ -545,6 +666,7 @@ class TsfpWorld(World):
             self.options.trophy_hunt_setting.value = passthrough.get("trophy_hunt_setting", game_data.HUNT_ALL)
             self.options.exclude_story_mode.value = passthrough.get("exclude_story_mode", 0)
             self.options.arcade_group_milestones.value = passthrough["arcade_group_milestones"]
+            self.options.charactersanity.value = passthrough.get("charactersanity", 0)
             self.options.challenge_group_milestones.value = passthrough["challenge_group_milestones"]
             self.options.league_milestones.value = passthrough["league_milestones"]
             self.options.all_challenges_milestone.value = passthrough["all_challenges_milestone"]
@@ -646,6 +768,16 @@ class TsfpWorld(World):
             menu.add_locations({name: location_id}, TsfpLocation)
             set_rule(self.get_location(name),
                      lambda state, missions=missions: all(self.has_mission(state, m) for m in missions))
+
+        # Charactersanity: a kill is in logic once a mission with that character as an enemy is received.
+        if self.options.charactersanity:
+            by_name = {m.name: m for m in game_data.MISSIONS if m.prefix in ("AL", "HL", "EL")}
+            for entry, name, mission_names in game_data.CHARACTERSANITY:
+                location_name = game_data.kill_location_name(name)
+                menu.add_locations({location_name: game_data.kill_location_id(entry)}, TsfpLocation)
+                missions = tuple(by_name[n] for n in mission_names)
+                set_rule(self.get_location(location_name),
+                         lambda state, missions=missions: any(self.has_mission(state, m) for m in missions))
 
         hard = len(game_data.STORY_DIFFICULTIES) - 1
         for level in range(len(game_data.STORY_LEVELS)):
@@ -823,13 +955,17 @@ class TsfpWorld(World):
             "death_link": int(bool(self.options.death_link)),
             "death_link_amnesty": int(self.options.death_link_amnesty.value),
             "streamer_mode": int(bool(self.options.streamer_mode)),
+            "full_reserve_ammo": int(bool(self.options.full_reserve_ammo)),
             **{option: int(bool(getattr(self.options, option))) for option in game_data.EASIER_TROPHIES},
             "include_weapon_buffs": int(bool(self.options.include_weapon_buffs)),
             "include_damage_resistances": int(bool(self.options.include_damage_resistances)),
+            "bag_carrier_can_shoot": int(bool(self.options.bag_carrier_can_shoot)),
             "include_archipelago_shop": int(bool(self.options.include_archipelago_shop)),
             "shop_locations": self.shop_size,
             "shop_prices": self.shop_prices(),
             "shop_hints": int(self.options.shop_hints.value),
+            "preferences": {key: int(getattr(self.options, key).value) for key in PREFERENCE_OPTIONS},
+            "charactersanity": int(bool(self.options.charactersanity)),
             "arcade_group_milestones": int(bool(self.options.arcade_group_milestones)),
             "challenge_group_milestones": int(bool(self.options.challenge_group_milestones)),
             "league_milestones": int(bool(self.options.league_milestones)),
